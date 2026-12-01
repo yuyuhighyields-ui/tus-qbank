@@ -78,7 +78,7 @@ html.dark .note-box{border-color:#5a4a20}
 
 /* ---------- test player ---------- */
 .player{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--bg);z-index:20}
-.ptop{background:var(--brand);color:#fff;display:flex;align-items:center;gap:6px;padding:6px 10px;min-height:52px;flex-wrap:wrap}
+.ptop{background:var(--brand);color:#fff;display:flex;align-items:center;gap:6px;padding:6px 10px;padding-top:max(6px,env(safe-area-inset-top));padding-left:max(10px,env(safe-area-inset-left));padding-right:max(10px,env(safe-area-inset-right));min-height:52px;flex-wrap:wrap}
 .ptop .qn{font-weight:700;padding:0 10px;white-space:nowrap}
 .ptop .ib{background:transparent;border:0;color:#fff;display:flex;flex-direction:column;align-items:center;gap:1px;padding:4px 9px;border-radius:6px;font-size:11px;min-width:54px}
 .ptop .ib:hover{background:rgba(255,255,255,.12)}
@@ -193,9 +193,12 @@ html.dark .note-box{border-color:#5a4a20}
   .pmain.split{display:block;overflow-y:auto}
   .pmain.split .qpane{overflow:visible}
   .epane{border-left:0;border-top:1px solid var(--line)}
-  .qpane,.epane{padding:18px 16px 110px}
+  .qpane,.epane{padding:18px 16px calc(110px + env(safe-area-inset-bottom))}
   .pmain.split .qpane{padding-bottom:16px}
-  .qlist.show{top:96px}
+  .qlist.show{top:calc(96px + env(safe-area-inset-top))}
+  .ptop{gap:2px}
+  .ptop .timer{font-size:13px;padding:0 6px}
+  .labs,.notes{top:calc(60px + env(safe-area-inset-top))}
   .ptop .ib{min-width:44px;padding:4px 6px}
   .ptop .ib span{display:none}
   .labs,.notes{left:8px;right:8px;width:auto;top:60px;bottom:auto;height:auto;max-height:78vh}
