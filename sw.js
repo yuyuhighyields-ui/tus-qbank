@@ -1,6 +1,6 @@
 /* Offline support: app shell + question data are cached on first visit.
    Bump VERSION whenever files change so devices pick up the new copy. */
-const VERSION = 'tusqb-v1.2.0';
+const VERSION = 'tusqb-v1.2.1';
 const CORE = [
   './', 'index.html', 'app.css', 'app.js', 'sync.js', 'labs.js', 'config.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png',

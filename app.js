@@ -748,13 +748,19 @@ function panel(kind, refreshOnly) {
 
 /* ======================= boot ======================= */
 async function boot() {
+  boot.lastUser = '';
   Store.load(); applySettings();
   try { await loadData(); }
   catch (e) { $('#bootMsg').textContent = 'Could not load the question bank. Open the app once while online so it can be saved for offline use.'; return; }
   Sync.init((name, data) => {
     if (name === '__pushAll') { Sync.pushAll(Store.s); return; }
     if (Store.merge(name, data) && !P.test) route();
-  }, () => { syncBadge(); if (Settings.stl) Settings.stl(); });
+  }, () => {
+    syncBadge(); if (Settings.stl) Settings.stl();
+    // re-draw the Settings page when sign-in state is restored or changes, so it shows "Signed in as …"
+    const who = Sync.user ? Sync.user.uid : '';
+    if (who !== boot.lastUser) { boot.lastUser = who; if (!P.test && /^#\/settings/.test(location.hash)) route(); }
+  });
   window.addEventListener('hashchange', route);
   window.addEventListener('beforeunload', () => { if (P.test && !P.test.ephemeral) Store.putTest(P.test); Store.saveNow(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { if (P.test && !P.test.ephemeral) Store.putTest(P.test); Store.saveNow(); Sync.flush && Sync.user && Sync.flush(); } });
