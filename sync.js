@@ -101,7 +101,7 @@
     const docs = {};
     const put = (doc, path, v) => { const d = docs[doc] = docs[doc] || {}; if (path.length === 1) d[path[0]] = v; else { d[path[0]] = d[path[0]] || {}; d[path[0]][path[1]] = v; } };
     Object.keys(state.ans || {}).forEach(id => put('ans_' + id[0], [id], state.ans[id]));
-    ['marks', 'notes', 'hl'].forEach(k => Object.keys(state[k] || {}).forEach(id => put('meta_' + id[0], [k, id], state[k][id])));
+    ['marks', 'notes', 'hl', 'dec'].forEach(k => Object.keys(state[k] || {}).forEach(id => put('meta_' + id[0], [k, id], state[k][id])));
     docs.settings = { v: state.settings || {} };
     const writes = Object.keys(docs).map(n => b => b.set(S._ref(n), docs[n], { merge: true }));
     Object.keys(state.tests || {}).forEach(id => { if (!state.tests[id].ephemeral) writes.push(b => b.set(S._tests().doc(id), state.tests[id])); });

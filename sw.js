@@ -1,10 +1,10 @@
 /* Offline support: app shell + question data are cached on first visit.
    Bump VERSION whenever files change so devices pick up the new copy. */
-const VERSION = 'tusqb-v1.2.1';
+const VERSION = 'tusqb-v1.3.0';
 const CORE = [
   './', 'index.html', 'app.css', 'app.js', 'sync.js', 'labs.js', 'config.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png',
-  'data/manifest.json', 'data/questions-1.json', 'data/questions-2.json', 'data/expl/physiology.json'
+  'data/manifest.json', 'data/questions-1.json', 'data/questions-2.json', 'data/review.json', 'data/expl/physiology.json', 'data/expl/pharmacology.json'
 ];
 
 self.addEventListener('install', e => {

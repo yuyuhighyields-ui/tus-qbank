@@ -206,3 +206,19 @@ html.dark .note-box{border-color:#5a4a20}
 }
 @media (min-width:901px){ .mnav{display:none!important} }
 @media print{ .side,.topbar-m{display:none} }
+/* review / scoring model */
+.opt.srckey{border-color:var(--warn);background:var(--warn-bg)}
+.opt.srckey .lt{border-color:var(--warn);background:var(--warn);color:#fff}
+.note-box.fig{margin:8px 0 12px}
+.ansbox{border-radius:8px;padding:10px 14px;margin:10px 0;font-size:14px;border-left:4px solid var(--warn);background:var(--warn-bg)}
+.ansbox.ok{border-left-color:var(--ok);background:var(--ok-bg)}
+.ansbox .muted{font-size:12px;margin-top:4px}
+.expl .tag.st-draft{background:var(--warn-bg);color:var(--warn)}
+.expl .tag.st-approved{background:var(--ok-bg);color:var(--ok)}
+.expl .refs{margin:4px 0 0 18px;padding:0;font-size:13px}
+.expl .refs li{margin:3px 0}
+.expl .etbl{margin:10px 0;font-size:13px}
+.revbox{margin-top:18px;border:1px dashed var(--line);border-radius:9px;padding:12px 14px}
+.revbox h4{margin-top:0}
+.revbox select,#rvC,#rvS,#rvT{border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:var(--panel);color:var(--ink)}
+.stat.click{cursor:pointer}

@@ -12,7 +12,9 @@ const pct = (a, b) => b ? Math.round(100 * a / b) : 0;
 const fmtTime = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
 const fmtDate = t => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-const optText = o => o[1].replace(/^[A-E]\.\s?/, '');
+const FRAG = /\s*\bDr tagtagsade\b\s*/g; /* confirmed stray fragment: hidden in display only, raw source untouched */
+const clean = x => String(x == null ? '' : x).replace(FRAG, ' ').replace(/^ +| +$/gm, '');
+const optText = o => clean(o[1].replace(/^[A-E]\.\s?/, ''));
 const RECALL_ANS = /^Answer as given in the recall source:/;
 function toast(msg, ms = 2200) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(() => t.hidden = true, ms); }
 const ICON = {
@@ -31,7 +33,7 @@ const ICON = {
 };
 
 /* ======================= data ======================= */
-const DB = { list: [], byId: {}, subjects: [], slugOf: {}, explained: {}, expl: {}, years: [] };
+const DB = { list: [], byId: {}, subjects: [], slugOf: {}, explained: {}, expl: {}, years: [], rev: {} };
 
 async function loadData() {
   const man = await fetch('data/manifest.json').then(r => r.json());
@@ -42,6 +44,7 @@ async function loadData() {
   DB.subjects = man.subjects.map(s => s.name);
   man.subjects.forEach(s => { DB.slugOf[s.name] = s.slug; });
   DB.explained = man.explained;
+  DB.rev = await fetch('data/review.json').then(r => r.ok ? r.json() : {}).catch(() => ({}));
   const tree = {};
   qs.forEach(q => { (tree[q.S] = tree[q.S] || {})[q.T] = ((tree[q.S] || {})[q.T] || 0) + 1; });
   DB.tree = tree;
@@ -59,13 +62,36 @@ async function getExpl(q) {
 const hasExpl = q => !!DB.explained[DB.slugOf[q.S]];
 const playable = q => q.o && q.o.length >= 2;
 
+/* ---- review & scoring model: source keys are never changed; decisions are stored separately ---- */
+const FLAGNAME = { R: 'Recall item — no options', NK: 'No answer key in source', FIG: 'Figure missing in source', FIGP: 'May need a figure not in source — pending check', FR: 'Stray source fragment (hidden)', GB: 'Broken or shifted stem/options', SK: 'Suspected key issue', NOTE: 'Source note' };
+const BLOCKING = ['R', 'NK', 'FIG', 'FIGP', 'GB', 'SK'];
+const revOf = id => DB.rev[id] || null;
+const decOf = id => { const d = Store.s.dec && Store.s.dec[id]; return d && d.d ? d : null; };
+function effKey(q) { const d = decOf(q.id); return d && d.d === 'alt' && d.a ? d.a : (q.k || null); }
+function scorable(q) {
+  if (!q || !playable(q)) return false;
+  const d = decOf(q.id);
+  if (d) { if (d.d === 'excl') return false; if (d.d === 'alt') return !!d.a; if (d.d === 'src') return !!q.k; }
+  if (!q.k) return false;
+  const r = revOf(q.id); return !r || r.sc === 1;
+}
+function unscoredWhy(q) {
+  const d = decOf(q.id); if (d && d.d === 'excl') return 'kept unscored by reviewer';
+  const r = revOf(q.id); const f = r ? r.f.filter(x => BLOCKING.includes(x)) : [];
+  if (f.length) return f.map(x => FLAGNAME[x]).join(' · ');
+  if (!q.k) return FLAGNAME.NK; if (!playable(q)) return FLAGNAME.R; return '';
+}
+/* correctness of the stored answer, judged against the current effective key; null = not scored */
+function corr(q) { const a = Store.s.ans[q.id]; if (!a || !a.a || !scorable(q)) return null; return a.a === effKey(q); }
+
 /* ======================= store ======================= */
 const KEY = 'tusqbank.v1';
 const Store = {
-  s: { ans: {}, marks: {}, notes: {}, hl: {}, tests: {}, settings: { fs: 16, dark: false, ts: 0 } },
+  s: { ans: {}, marks: {}, notes: {}, hl: {}, dec: {}, tests: {}, settings: { fs: 16, dark: false, ts: 0 } },
   load() {
     try { const raw = localStorage.getItem(KEY); if (raw) Object.assign(this.s, JSON.parse(raw)); } catch (e) { console.warn(e); }
     this.s.settings = Object.assign({ fs: 16, dark: false, ts: 0 }, this.s.settings);
+    this.s.dec = this.s.dec || {};
   },
   save() {
     clearTimeout(this._t);
@@ -77,6 +103,7 @@ const Store = {
   saveNow() { clearTimeout(this._t); try { localStorage.setItem(KEY, JSON.stringify(this.s)); } catch (e) { } },
   setAns(id, a, c, t) { const v = { a, c, t: Math.round(t || 0), ts: now() }; this.s.ans[id] = v; this.save(); Sync.push('ans_' + id[0], id, v); },
   setMark(id, on) { const v = { on: !!on, ts: now() }; this.s.marks[id] = v; this.save(); Sync.push('meta_' + id[0], 'marks.' + id, v); },
+  setDec(id, d, a) { const v = { d: d || null, a: a || null, ts: now() }; this.s.dec[id] = v; this.save(); Sync.push('meta_' + id[0], 'dec.' + id, v); },
   marked(id) { return !!(this.s.marks[id] && this.s.marks[id].on); },
   setNote(id, x) { const v = { x, ts: now() }; this.s.notes[id] = v; this.save(); Sync.push('meta_' + id[0], 'notes.' + id, v); },
   note(id) { return (this.s.notes[id] && this.s.notes[id].x) || ''; },
@@ -93,7 +120,7 @@ const Store = {
       for (const k in remote) { const r = remote[k]; if (!r) continue; const l = local[k]; if (!l || (r.ts || 0) > (l.ts || 0)) { local[k] = r; changed = true; } }
     };
     if (name.startsWith('ans')) mergeMap(this.s.ans, data);
-    else if (name.startsWith('meta')) { ['marks', 'notes', 'hl'].forEach(k => data[k] && mergeMap(this.s[k], data[k])); }
+    else if (name.startsWith('meta')) { ['marks', 'notes', 'hl', 'dec'].forEach(k => data[k] && mergeMap(this.s[k], data[k])); }
     else if (name === 'tests') {
       for (const id in data) {
         const r = data[id], l = this.s.tests[id];
@@ -113,7 +140,7 @@ function statsFor(filterFn) {
     if (filterFn && !filterFn(q)) continue;
     total++;
     const a = Store.s.ans[q.id];
-    if (a) { used++; if (a.c === true) c++; else if (a.c === false) w++; else nk++; }
+    if (a) { used++; const x = corr(q); if (x === true) c++; else if (x === false) w++; else nk++; }
   }
   return { total, used, c, w, nk, pc: pct(c, c + w) };
 }
@@ -126,7 +153,7 @@ function applySettings() {
 }
 
 /* ======================= router & shell ======================= */
-const NAV = [['home', 'Dashboard'], ['create', 'Create Test'], ['tests', 'Previous Tests'], ['perf', 'Performance'], ['search', 'Search'], ['notes', 'Notebook'], ['settings', 'Settings & Sync']];
+const NAV = [['home', 'Dashboard'], ['create', 'Create Test'], ['tests', 'Previous Tests'], ['perf', 'Performance'], ['search', 'Search'], ['notes', 'Notebook'], ['review', 'Review Queue'], ['settings', 'Settings & Sync']];
 function shell(active, inner) {
   const links = NAV.map(([k, l]) => `<a class="nav ${k === active ? 'on' : ''}" href="#/${k}">${l}</a>`).join('');
   return `<div class="shell">
@@ -143,7 +170,7 @@ function syncBadge() {
 function route() {
   if (P.test) return; // player is open
   const [, page, arg] = (location.hash || '#/home').split('/');
-  const R = { home: Home, create: Create, tests: Tests, perf: Perf, search: Search, notes: Notebook, settings: Settings, test: TestResult };
+  const R = { home: Home, create: Create, tests: Tests, perf: Perf, search: Search, notes: Notebook, settings: Settings, test: TestResult, review: Review };
   (R[page] || Home)(arg);
   const b = $('#mnavBtn'); if (b) b.onclick = () => $('#mnav').classList.toggle('open');
   syncBadge();
@@ -189,7 +216,7 @@ function Home() {
 }
 function testScore(t) {
   let c = 0, w = 0, o = 0, nk = 0;
-  t.qids.forEach(id => { const q = DB.byId[id]; const r = (t.resp || {})[id]; if (!q) return; if (!q.k) { nk++; return; } if (!r) o++; else if (r === q.k) c++; else w++; });
+  t.qids.forEach(id => { const q = DB.byId[id]; const r = (t.resp || {})[id]; if (!q) return; if (!scorable(q)) { nk++; return; } if (!r) o++; else if (r === effKey(q)) c++; else w++; });
   return { c, w, o, nk, pc: pct(c, c + w + o) };
 }
 function testRow(t) {
@@ -229,7 +256,7 @@ function Create() {
       </div>
       <div class="row" style="gap:20px">
         <label class="chk"><input type="checkbox" id="explOnly" ${f.explOnly ? 'checked' : ''}> Only questions with explanations</label>
-        <label class="chk"><input type="checkbox" id="keyed" ${f.keyed ? 'checked' : ''}> Skip items with no answer key / no options (2015 recall etc.)</label>
+        <label class="chk"><input type="checkbox" id="keyed" ${f.keyed ? 'checked' : ''}> Scored questions only (skip recall, no-key, figure-missing and items under review)</label>
       </div>
     </div>
     <div class="card" style="margin-top:14px">
@@ -253,13 +280,13 @@ function Create() {
   function baseOk(q) {
     if (q.y < f.y0 || q.y > f.y1) return false;
     if (f.sec !== 'all' && q.sec !== f.sec) return false;
-    if (f.keyed && (!q.k || !playable(q))) return false;
+    if (f.keyed && !scorable(q)) return false;
     if (f.explOnly && !hasExpl(q)) return false;
     const a = Store.s.ans[q.id];
     switch (f.pool) {
       case 'unused': return !a;
-      case 'incorrect': return a && a.c === false;
-      case 'correct': return a && a.c === true;
+      case 'incorrect': return corr(q) === false;
+      case 'correct': return corr(q) === true;
       case 'marked': return Store.marked(q.id);
     }
     return true;
@@ -300,8 +327,8 @@ function TestResult(id) {
   const rows = t.qids.map((qid, i) => {
     const q = DB.byId[qid]; if (!q) return '';
     const r = (t.resp || {})[qid];
-    const st = !q.k ? '<span class="pill warn">no key</span>' : !r ? '<span class="pill">omitted</span>' : r === q.k ? '<span class="pill ok">correct</span>' : '<span class="pill bad">incorrect</span>';
-    return `<tr class="click" data-i="${i}"><td>${i + 1}</td><td>${st}</td><td>${esc(q.S)}<div class="muted" style="font-size:12px">${esc(q.T)}</div></td><td>${r || '—'} / ${q.k || '—'}</td><td>${fmtTime((t.time || {})[qid] || 0)}</td><td>${Store.marked(qid) ? '⚑' : ''}</td></tr>`;
+    const st = !scorable(q) ? '<span class="pill warn">unscored</span>' : !r ? '<span class="pill">omitted</span>' : r === effKey(q) ? '<span class="pill ok">correct</span>' : '<span class="pill bad">incorrect</span>';
+    return `<tr class="click" data-i="${i}"><td>${i + 1}</td><td>${st}</td><td>${esc(q.S)}<div class="muted" style="font-size:12px">${esc(q.T)}</div></td><td>${r || '—'} / ${effKey(q) || '—'}</td><td>${fmtTime((t.time || {})[qid] || 0)}</td><td>${Store.marked(qid) ? '⚑' : ''}</td></tr>`;
   }).join('');
   render('tests', `<div class="row"><h1 style="flex:1">${esc(t.name)}</h1><button class="btn danger sm" id="delT">Delete</button></div>
     <p class="sub">${fmtDate(t.created)} · ${t.mode === 'timed' ? 'Timed' : 'Tutor'} mode · total time ${fmtTime(totalT)}</p>
@@ -315,8 +342,8 @@ function TestResult(id) {
     <div class="card"><table class="t"><thead><tr><th>#</th><th>Result</th><th>Subject</th><th>You / Key</th><th>Time</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`);
   $$('tr[data-i]').forEach(tr => tr.onclick = () => openTest(t.id, { review: true, ix: +tr.dataset.i }));
   $('#revAll').onclick = () => openTest(t.id, { review: true, ix: 0 });
-  $('#revWrong').onclick = () => { const ids = t.qids.filter(id => { const q = DB.byId[id]; return q && q.k && t.resp[id] !== q.k; }); if (!ids.length) return toast('Nothing to review — all correct!'); openTest(t.id, { review: true, ix: t.qids.indexOf(ids[0]), only: ids }); };
-  $('#retake').onclick = () => { const ids = t.qids.filter(id => { const q = DB.byId[id]; return q && q.k && t.resp[id] !== q.k; }); if (!ids.length) return toast('No incorrect questions in this test.'); const n = { id: uid(), name: 'Retake · ' + t.name, created: now(), mode: 'tutor', secPerQ: t.secPerQ, qids: shuffle(ids), ix: 0, resp: {}, strike: {}, done: {}, time: {}, elapsed: 0, status: 'active' }; Store.putTest(n); openTest(n.id); };
+  $('#revWrong').onclick = () => { const ids = t.qids.filter(id => { const q = DB.byId[id]; return q && scorable(q) && t.resp[id] !== effKey(q); }); if (!ids.length) return toast('Nothing to review — all correct!'); openTest(t.id, { review: true, ix: t.qids.indexOf(ids[0]), only: ids }); };
+  $('#retake').onclick = () => { const ids = t.qids.filter(id => { const q = DB.byId[id]; return q && scorable(q) && t.resp[id] !== effKey(q); }); if (!ids.length) return toast('No incorrect questions in this test.'); const n = { id: uid(), name: 'Retake · ' + t.name, created: now(), mode: 'tutor', secPerQ: t.secPerQ, qids: shuffle(ids), ix: 0, resp: {}, strike: {}, done: {}, time: {}, elapsed: 0, status: 'active' }; Store.putTest(n); openTest(n.id); };
   $('#delT').onclick = () => confirmBox('Delete this test?', 'Your answers stay in Performance; only this test record is removed.', () => { Store.delTest(t.id); location.hash = '#/tests'; });
 }
 
@@ -355,7 +382,7 @@ function Search() {
     const res = DB.list.filter(q => (!subj || q.S === subj) && (q.st.join(' ') + ' ' + q.o.map(o => o[1]).join(' ')).toLowerCase().includes(term));
     Search.res = res.map(q => q.id);
     $('#sres').innerHTML = `<p class="muted">${res.length} result${res.length === 1 ? '' : 's'}${res.length > 200 ? ' (showing first 200)' : ''}</p>` +
-      res.slice(0, 200).map(q => `<div class="qcard" data-id="${q.id}"><div class="l">${esc(q.L)} · ${esc(q.S)} · ${esc(q.T)} ${Store.s.ans[q.id] ? (Store.s.ans[q.id].c ? '<span class="pill ok">correct</span>' : Store.s.ans[q.id].c === false ? '<span class="pill bad">incorrect</span>' : '') : ''}</div><div class="s">${esc(q.st.join(' '))}</div></div>`).join('');
+      res.slice(0, 200).map(q => `<div class="qcard" data-id="${q.id}"><div class="l">${esc(q.L)} · ${esc(q.S)} · ${esc(q.T)} ${corr(q) === true ? '<span class="pill ok">correct</span>' : corr(q) === false ? '<span class="pill bad">incorrect</span>' : ''}${revOf(q.id) && !scorable(q) ? ' <span class="pill warn">unscored</span>' : ''}</div><div class="s">${esc(clean(q.st.join(' ')))}</div></div>`).join('');
     $$('.qcard', $('#sres')).forEach(c => c.onclick = () => browse(Search.res.slice(0, 200), Search.res.indexOf(c.dataset.id), 'Search: ' + term));
   };
   let t; $('#sq').oninput = () => { clearTimeout(t); t = setTimeout(run, 250); }; $('#ss').onchange = run;
@@ -408,7 +435,7 @@ function Settings() {
   $('#fsm').onclick = () => { Store.setSettings({ fs: Math.max(12, st.fs - 1) }); $('#fsv').textContent = Store.s.settings.fs; };
   $('#fsp').onclick = () => { Store.setSettings({ fs: Math.min(24, st.fs + 1) }); $('#fsv').textContent = Store.s.settings.fs; };
   $('#exp').onclick = () => { const b = new Blob([JSON.stringify(Store.s)], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'tusqbank-backup-' + new Date().toISOString().slice(0, 10) + '.json'; a.click(); };
-  $('#imp').onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(txt => { const d = JSON.parse(txt); ['ans', 'meta', 'tests'].forEach(n => Store.merge(n, n === 'meta' ? { marks: d.marks, notes: d.notes, hl: d.hl } : d[n] || {})); Store.saveNow(); if (Sync.user) Sync.pushAll(Store.s); toast('Backup imported and merged.'); route(); }).catch(() => toast('That file is not a valid backup.')); };
+  $('#imp').onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(txt => { const d = JSON.parse(txt); ['ans', 'meta', 'tests'].forEach(n => Store.merge(n, n === 'meta' ? { marks: d.marks, notes: d.notes, hl: d.hl, dec: d.dec } : d[n] || {})); Store.saveNow(); if (Sync.user) Sync.pushAll(Store.s); toast('Backup imported and merged.'); route(); }).catch(() => toast('That file is not a valid backup.')); };
   $('#reset').onclick = () => confirmBox('Reset all progress?', 'This deletes answers, tests, notes and highlights on this device. If cloud sync is on, synced data is kept in the cloud and will return when you sign in again.', () => { localStorage.removeItem(KEY); location.reload(); });
 }
 
@@ -514,13 +541,16 @@ async function showQ() {
   const rev = revealed(id);
   const stemLines = rev ? q.st : q.st.filter(l => !RECALL_ANS.test(l));
   const hiddenAns = q.st.filter(l => RECALL_ANS.test(l));
-  const stemText = stemLines.join('\n');
+  const stemText = clean(stemLines.join('\n'));
   const strike = t.strike[id] || [];
   const r = t.resp[id];
   const optsHtml = (q.o || []).map(o => {
     const L = o[0];
     let cls = '';
-    if (rev && q.k) { if (L === q.k) cls = 'correct'; else if (L === r) cls = 'wrong'; }
+    const sk = scorable(q);
+    if (rev && sk) { if (L === effKey(q)) cls = 'correct'; else if (L === r) cls = 'wrong'; }
+    else if (rev && q.k && L === q.k) cls = 'srckey' + (L === r ? ' chosen' : '');
+    else if (rev && L === r) cls = 'chosen';
     else if (L === r) cls = 'chosen';
     if (strike.includes(L)) cls += ' struck';
     if (rev) cls += ' locked';
@@ -530,7 +560,8 @@ async function showQ() {
   const noOpts = !playable(q);
   $('#pMain').className = 'pmain' + (rev ? ' split' : '');
   $('#pMain').innerHTML = `<div class="qpane">
-      <div class="qlabel">${esc(q.L)}${rev ? ` · ${esc(q.S)} · ${esc(q.T)}` : ''} ${!q.k ? '<span class="pill warn">no answer key in source</span>' : ''}</div>
+      <div class="qlabel">${esc(q.L)}${rev ? ` · ${esc(q.S)} · ${esc(q.T)}` : ''} ${!scorable(q) ? `<span class="pill warn" title="${esc(unscoredWhy(q))}">unscored</span>` : ''}</div>
+      ${(() => { const rv = revOf(q.id); if (!rv) return ''; if (rv.f.includes('FIG')) return '<div class="note-box fig">Figure missing in source — this item refers to an image that is not in the TUS document. It is not scored.</div>'; if (rv.f.includes('FIGP')) return '<div class="note-box fig">This item may refer to a figure/ECG/X-ray that is not in the source (pending check). It is not scored until checked.</div>'; return ''; })()}
       <div class="stem" id="stem">${highlightHtml(stemText, Store.hl(id))}</div>
       ${noOpts ? `<div class="note-box">This item has no answer options in the source (recall-format). ${hiddenAns.length && !rev ? 'Use “Reveal” to see the answer recorded in the source.' : ''}</div>` : `<div class="opts" id="opts">${optsHtml}</div>`}
       <div class="pfoot">
@@ -572,7 +603,7 @@ function recordAnswer(id) {
   const t = P.test, q = DB.byId[id], r = t.resp[id];
   if (!q) return;
   if (!r && playable(q)) return; // omitted — don't overwrite history
-  Store.setAns(id, r || null, q.k ? r === q.k : null, t.time[id] || 0);
+  Store.setAns(id, r || null, scorable(q) ? r === effKey(q) : null, t.time[id] || 0);
 }
 function submit() {
   const t = P.test, id = curId();
@@ -617,6 +648,61 @@ function closePlayer() {
   hideHlBar(); Store.save();
 }
 
+/* ---------- reviewer decision (stored separately from the source; synced) ---------- */
+function reviewBox(q) {
+  const rv = revOf(q.id); if (!rv || !playable(q) || !rv.f.some(x => BLOCKING.includes(x))) return '';
+  const dc = decOf(q.id), alt = rv.prop || rv.sug;
+  const cur = !dc ? 'Open — not scored' : dc.d === 'src' ? `Decided: source key ${q.k} approved — scored` : dc.d === 'alt' ? `Decided: answer ${dc.a} approved — scored` : 'Decided: keep unscored';
+  const letters = q.o.map(o => o[0]);
+  return `<div class="revbox"><h4>Reviewer decision</h4><div class="muted" style="margin-bottom:8px">${esc(cur)}. The source text and source key are never changed; your decision is saved separately.</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap">
+      ${q.k ? `<button class="btn sm" data-dec="src">Approve source key (${q.k})</button>` : ''}
+      ${alt && alt !== q.k ? `<button class="btn sm" data-dec="alt" data-a="${alt}">Approve ${rv.prop ? 'proposed' : 'suggested'} answer (${alt})</button>` : ''}
+      <select class="decsel"><option value="">Other answer…</option>${letters.map(L => `<option>${L}</option>`).join('')}</select>
+      <button class="btn sm" data-dec="excl">Keep unscored</button>
+      ${dc ? '<button class="btn sm" data-dec="reset">Reset to open</button>' : ''}
+    </div></div>`;
+}
+function bindReviewBox(q) {
+  $$('[data-dec]').forEach(b => b.onclick = () => { const d = b.dataset.dec; Store.setDec(q.id, d === 'reset' ? null : d, b.dataset.a); toast(d === 'reset' ? 'Decision cleared' : 'Decision saved'); showQ(); });
+  const s = $('.decsel'); if (s) s.onchange = () => { if (!s.value) return; if (s.value === q.k) Store.setDec(q.id, 'src'); else Store.setDec(q.id, 'alt', s.value); toast('Decision saved'); showQ(); };
+}
+
+/* ---------- Review queue ---------- */
+function Review() {
+  const f = Review.f = Review.f || { cat: '', subj: '', st: 'open' };
+  const all = DB.list.filter(q => { const r = revOf(q.id); return r && r.f.some(x => BLOCKING.includes(x) || x === 'FR'); });
+  const pass = q => { const r = revOf(q.id), d = decOf(q.id);
+    if (f.subj && q.S !== f.subj) return false;
+    if (f.cat && !r.f.includes(f.cat)) return false;
+    if (f.st === 'open' && d) return false; if (f.st === 'decided' && !d) return false;
+    if (f.st === 'open' && !r.f.some(x => BLOCKING.includes(x))) return false;
+    return true; };
+  const list = all.filter(pass);
+  const cnt = {}; all.forEach(q => revOf(q.id).f.forEach(x => cnt[x] = (cnt[x] || 0) + 1));
+  const decided = all.filter(q => decOf(q.id)).length;
+  render('review', `<h1>Review Queue</h1><p class="sub">Flagged items are kept out of scored tests until a decision is made. Source questions and keys are never edited.</p>
+    <div class="grid g4">${['SK', 'GB', 'NK', 'FIGP', 'FIG', 'R', 'FR'].filter(k => cnt[k]).map(k => `<div class="card stat click" data-cat="${k}"><div class="v">${cnt[k]}</div><div class="l">${esc(FLAGNAME[k])}</div></div>`).join('')}
+      <div class="card stat"><div class="v">${decided}</div><div class="l">Decided by you</div></div></div>
+    <div class="card" style="margin-top:14px"><div class="row" style="gap:10px;flex-wrap:wrap">
+      <select id="rvC"><option value="">All categories</option>${Object.keys(FLAGNAME).filter(k => cnt[k]).map(k => `<option value="${k}" ${f.cat === k ? 'selected' : ''}>${esc(FLAGNAME[k])}</option>`).join('')}</select>
+      <select id="rvS"><option value="">All subjects</option>${DB.subjects.map(s => `<option ${f.subj === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+      <select id="rvT"><option value="open" ${f.st === 'open' ? 'selected' : ''}>Open</option><option value="decided" ${f.st === 'decided' ? 'selected' : ''}>Decided</option><option value="all" ${f.st === 'all' ? 'selected' : ''}>All</option></select>
+      <span class="spacer"></span><button class="btn sm" id="rvExp">Export decisions</button></div></div>
+    <p class="muted" style="margin-top:12px">${list.length} item(s)${list.length > 300 ? ' — showing first 300' : ''}</p>
+    ${list.slice(0, 300).map(q => { const r = revOf(q.id), d = decOf(q.id); return `<div class="qcard" data-id="${q.id}"><div class="l">${esc(q.L)} · ${esc(q.S)} · ${esc(q.T)} ${r.f.map(x => `<span class="pill warn">${esc(FLAGNAME[x])}</span>`).join(' ')} ${d ? `<span class="pill ok">${d.d === 'excl' ? 'kept unscored' : d.d === 'src' ? 'source key approved' : 'answer ' + esc(d.a) + ' approved'}</span>` : ''}</div><div class="s">${esc(clean(q.st.join(' ')).slice(0, 220))}</div></div>`; }).join('')}`);
+  const ids = list.slice(0, 300).map(q => q.id);
+  $$('.qcard').forEach(c => c.onclick = () => browse(ids, ids.indexOf(c.dataset.id), 'Review queue'));
+  $$('[data-cat]').forEach(c => c.onclick = () => { f.cat = c.dataset.cat; f.st = 'all'; Review(); });
+  $('#rvC').onchange = e => { f.cat = e.target.value; Review(); };
+  $('#rvS').onchange = e => { f.subj = e.target.value; Review(); };
+  $('#rvT').onchange = e => { f.st = e.target.value; Review(); };
+  $('#rvExp').onclick = () => {
+    const out = Object.entries(Store.s.dec).filter(([id, v]) => v && v.d && DB.byId[id]).map(([id, v]) => { const q = DB.byId[id]; return { id, label: q.L, subject: q.S, sourceKey: q.k || null, decision: v.d, approvedAnswer: v.a || null, flags: (revOf(id) || {}).f || [], at: new Date(v.ts).toISOString() }; });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], { type: 'application/json' })); a.download = 'tus-review-decisions.json'; a.click();
+  };
+}
+
 /* ---------- explanation ---------- */
 async function renderExpl(q) {
   const pane = $('#epane'); if (!pane) return;
@@ -624,27 +710,43 @@ async function renderExpl(q) {
   const e = await getExpl(q);
   if (curId() !== q.id) return;
   let verdict;
-  if (!q.k) verdict = `<div class="verdict nk">No answer key in the source — not scored${r ? ` · you chose ${r}` : ''}</div>`;
-  else if (!r) verdict = `<div class="verdict bad">Omitted · Correct answer: ${q.k}</div>`;
-  else if (r === q.k) verdict = `<div class="verdict ok">Correct · ${q.k}<span class="vs">time ${fmtTime(t.time[q.id] || 0)}</span></div>`;
-  else verdict = `<div class="verdict bad">Incorrect · you chose ${r}, correct answer ${q.k}<span class="vs">time ${fmtTime(t.time[q.id] || 0)}</span></div>`;
-  const keyed = q.k ? (q.o.find(o => o[0] === q.k) || [q.k, ''])[1] : '';
+  const sk = scorable(q), K = effKey(q), rv = revOf(q.id), dc = decOf(q.id);
+  const optT = L => { const o = q.o.find(o => o[0] === L); return o ? optText(o) : ''; };
+  if (!sk) verdict = `<div class="verdict nk">Not scored — ${esc(unscoredWhy(q))}${q.k ? ` · Source key: ${q.k}` : ''}${r ? ` · you chose ${r}` : ''}</div>`;
+  else if (!r) verdict = `<div class="verdict bad">Omitted · Correct answer: ${K}</div>`;
+  else if (r === K) verdict = `<div class="verdict ok">Correct · ${K}<span class="vs">time ${fmtTime(t.time[q.id] || 0)}</span></div>`;
+  else verdict = `<div class="verdict bad">Incorrect · you chose ${r}, correct answer ${K}<span class="vs">time ${fmtTime(t.time[q.id] || 0)}</span></div>`;
+  const keyed = K ? optT(K) : '';
+  let extra = '';
+  if (dc && dc.d === 'alt') extra += `<div class="ansbox ok"><b>Reviewer-approved answer: ${esc(dc.a)}</b> ${esc(optT(dc.a))}<div class="muted">Source key ${esc(q.k || '—')} is kept unchanged in the source.</div></div>`;
+  if (rv && rv.sug && !(dc && dc.d === 'alt')) extra += `<div class="ansbox ai"><b>AI-suggested answer — unverified; no source key:</b> ${esc(rv.sug)}) ${esc(optT(rv.sug))}</div>`;
+  if (rv && rv.prop && !(dc && dc.d === 'alt')) extra += `<div class="ansbox ai"><b>Proposed answer (pending review):</b> ${esc(rv.prop)}) ${esc(optT(rv.prop))}<div class="muted">Source key: ${esc(q.k || '—')}) ${esc(q.k ? optT(q.k) : '')} — shown unchanged.</div></div>`;
   let body = '';
   if (e) {
     const wl = Object.entries(e.w || {}).map(([L, x]) => `<b>${esc(L)}</b><div>${esc(x)}</div>`).join('');
-    body = `<span class="tag">Added explanation · not part of the TUS source</span>
-      ${q.k ? `<h4>Correct answer</h4><p><b>${esc(keyed)}</b></p>` : ''}
+    const st = { draft: 'Draft — AI-written, not reviewer-approved', review: 'Needs review', approved: 'Reviewer-approved' }[e.s || 'draft'];
+    const tbl = (e.tbl || []).length ? `<table class="t etbl"><thead><tr>${e.tbl[0].map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${e.tbl.slice(1).map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '';
+    const refs = (e.ref || []).map(([n, u]) => `<li>${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>` : esc(n)}</li>`).join('');
+    const read = (e.read || []).map(x => `<li>${esc(x)}</li>`).join('');
+    body = `<span class="tag">Added explanation · not part of the TUS source</span> <span class="tag st-${esc(e.s || 'draft')}">${esc(st)}</span>
+      ${extra}
+      ${K && sk ? `<h4>Correct answer</h4><p><b>${esc(K)}) ${esc(keyed)}</b></p>` : q.k ? `<h4>Source answer (not verified for scoring)</h4><p><b>${esc(q.k)}) ${esc(optT(q.k))}</b></p>` : ''}
       <p>${esc(e.why)}</p>
+      ${tbl}
       ${wl ? `<h4>Why the other options are wrong</h4><div class="wl">${wl}</div>` : ''}
       <h4>Educational objective</h4><div class="obj">${esc(e.obj)}</div>
-      ${e.flag ? `<h4>Note on the source</h4><div class="flag">${esc(e.flag)}</div>` : ''}`;
+      ${e.flag ? `<h4>Note on the source</h4><div class="flag">${esc(e.flag)}</div>` : ''}
+      ${refs ? `<h4>References consulted</h4><ul class="refs">${refs}</ul>` : ''}
+      ${read ? `<h4>Recommended reading <span class="muted" style="font-weight:400">(not consulted page-by-page)</span></h4><ul class="refs">${read}</ul>` : ''}`;
   } else if (e === undefined) body = '<p class="none">Explanation file could not be loaded (offline before first download?).</p>';
-  else body = `<p class="none">Explanations for ${esc(q.S)} have not been added yet.</p>`;
+  else body = extra + `<p class="none">Explanations for ${esc(q.S)} have not been added yet.</p>`;
   const src = [q.kl, ...(q.meta || [])].filter(Boolean).join('\n');
   pane.innerHTML = `<div class="expl">${verdict}${body}
     <h4>From the source document</h4><div class="src">${esc(src || '—')}</div>
+    ${reviewBox(q)}
     <div class="row" style="margin-top:18px"><button class="btn sm" id="eNote">${Store.note(q.id) ? 'Edit my note' : 'Add a note'}</button>${!P.review ? '<button class="btn sm pri" id="eNext">Next question →</button>' : ''}</div></div>`;
   $('#eNote').onclick = () => panel('notes');
+  bindReviewBox(q);
   if ($('#eNext')) $('#eNext').onclick = () => go(1);
 }
 
@@ -767,6 +869,6 @@ async function boot() {
   route();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
 }
-window.TUSQB = { Store, DB, P };
+window.TUSQB = { Store, DB, P, scorable, browse };
 boot();
 })();
