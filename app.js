@@ -81,6 +81,11 @@ function unscoredWhy(q) {
   if (f.length) return f.map(x => FLAGNAME[x]).join(' · ');
   if (!q.k) return FLAGNAME.NK; if (!playable(q)) return FLAGNAME.R; return '';
 }
+/* Focus mode (default ON): unscored/flagged items are hidden everywhere except the Review Queue. Nothing is deleted. */
+const focusOn = () => Store.s.settings.focus !== false;
+const visible = q => !focusOn() || scorable(q);
+const ARCHIVE_ONLY = ['R', 'NK', 'FR', 'NOTE'];
+const archived = q => { const r = revOf(q.id); return !!r && !scorable(q) && r.f.every(x => ARCHIVE_ONLY.includes(x)) && !decOf(q.id); };
 /* correctness of the stored answer, judged against the current effective key; null = not scored */
 function corr(q) { const a = Store.s.ans[q.id]; if (!a || !a.a || !scorable(q)) return null; return a.a === effKey(q); }
 
@@ -138,6 +143,7 @@ function statsFor(filterFn) {
   let total = 0, used = 0, c = 0, w = 0, nk = 0;
   for (const q of DB.list) {
     if (filterFn && !filterFn(q)) continue;
+    if (!visible(q)) continue;
     total++;
     const a = Store.s.ans[q.id];
     if (a) { used++; const x = corr(q); if (x === true) c++; else if (x === false) w++; else nk++; }
@@ -256,7 +262,7 @@ function Create() {
       </div>
       <div class="row" style="gap:20px">
         <label class="chk"><input type="checkbox" id="explOnly" ${f.explOnly ? 'checked' : ''}> Only questions with explanations</label>
-        <label class="chk"><input type="checkbox" id="keyed" ${f.keyed ? 'checked' : ''}> Scored questions only (skip recall, no-key, figure-missing and items under review)</label>
+        ${focusOn() ? '<span class="muted">Focus mode is on — only scored, verified-key questions are used (change in Settings).</span>' : `<label class="chk"><input type="checkbox" id="keyed" ${f.keyed ? 'checked' : ''}> Scored questions only (skip recall, no-key, figure-missing and items under review)</label>`}
       </div>
     </div>
     <div class="card" style="margin-top:14px">
@@ -275,12 +281,12 @@ function Create() {
   $('#selNone').onclick = () => { f.sub.clear(); f.top.clear(); $$('.cs,.ct').forEach(c => c.checked = false); update(); };
   ['y0', 'y1', 'n', 'spq'].forEach(id => $('#' + id).oninput = () => { f.y0 = +$('#y0').value; f.y1 = +$('#y1').value; f.n = +$('#n').value; f.sec_per_q = +$('#spq').value; update(); });
   $('#explOnly').onchange = e => { f.explOnly = e.target.checked; update(); };
-  $('#keyed').onchange = e => { f.keyed = e.target.checked; update(); };
+  if ($('#keyed')) $('#keyed').onchange = e => { f.keyed = e.target.checked; update(); };
 
   function baseOk(q) {
     if (q.y < f.y0 || q.y > f.y1) return false;
     if (f.sec !== 'all' && q.sec !== f.sec) return false;
-    if (f.keyed && !scorable(q)) return false;
+    if ((focusOn() || f.keyed) && !scorable(q)) return false;
     if (f.explOnly && !hasExpl(q)) return false;
     const a = Store.s.ans[q.id];
     switch (f.pool) {
@@ -379,7 +385,7 @@ function Search() {
     const term = $('#sq').value.trim().toLowerCase(), subj = $('#ss').value;
     Search.last = { term, subj };
     if (term.length < 3) { $('#sres').innerHTML = '<p class="muted">Type at least 3 letters.</p>'; return; }
-    const res = DB.list.filter(q => (!subj || q.S === subj) && (q.st.join(' ') + ' ' + q.o.map(o => o[1]).join(' ')).toLowerCase().includes(term));
+    const res = DB.list.filter(q => visible(q) && (!subj || q.S === subj) && (q.st.join(' ') + ' ' + q.o.map(o => o[1]).join(' ')).toLowerCase().includes(term));
     Search.res = res.map(q => q.id);
     $('#sres').innerHTML = `<p class="muted">${res.length} result${res.length === 1 ? '' : 's'}${res.length > 200 ? ' (showing first 200)' : ''}</p>` +
       res.slice(0, 200).map(q => `<div class="qcard" data-id="${q.id}"><div class="l">${esc(q.L)} · ${esc(q.S)} · ${esc(q.T)} ${corr(q) === true ? '<span class="pill ok">correct</span>' : corr(q) === false ? '<span class="pill bad">incorrect</span>' : ''}${revOf(q.id) && !scorable(q) ? ' <span class="pill warn">unscored</span>' : ''}</div><div class="s">${esc(clean(q.st.join(' ')))}</div></div>`).join('');
@@ -414,6 +420,8 @@ function Settings() {
         <div class="row"><button class="btn" id="eIn">Sign in</button><button class="btn" id="eUp">Create account</button></div></div>`;
   render('settings', `<h1>Settings & Sync</h1><p class="sub">Status: <span id="stline"></span></p>
     <div class="card"><h3 style="margin-top:0">Cloud sync</h3>${cloud}</div>
+    <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Focus mode</h3>
+      <label class="chk"><input type="checkbox" id="focus" ${focusOn() ? 'checked' : ''}> Hide flagged / unscored questions everywhere (tests, search, statistics). They stay available in the Review Queue and nothing is deleted.</label></div>
     <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Appearance</h3>
       <div class="row"><label class="chk"><input type="checkbox" id="dark" ${st.dark ? 'checked' : ''}> Dark mode</label>
       <span class="spacer"></span>Font size <button class="btn sm" id="fsm">A−</button><b id="fsv">${st.fs}</b><button class="btn sm" id="fsp">A+</button></div></div>
@@ -421,7 +429,7 @@ function Settings() {
       <p class="muted">Export a file with all your progress, then import it on another device — useful before sync is set up.</p>
       <div class="row"><button class="btn" id="exp">Export backup</button><label class="btn">Import backup<input type="file" id="imp" accept=".json,application/json" hidden></label><span class="spacer"></span><button class="btn danger" id="reset">Reset all progress</button></div></div>
     <div class="card" style="margin-top:14px"><h3 style="margin-top:0">About this bank</h3>
-      <p>Source: <b>TUS 2001–2021</b> (8,722 questions) and <b>TUS 2022–2023</b> (720 questions) subject-organized documents. Question text, options and answer keys are shown exactly as in the source (the source itself is a machine translation, so some wording is imperfect). Items without a key (mainly the 2015 recall lists) are shown but not scored.</p>
+      <p>Source: <b>TUS 2001–2021</b> (8,722 questions) and <b>TUS 2022–2023</b> (720 questions) subject-organized documents. Question text, options and answer keys are shown exactly as in the source (the source itself is a machine translation, so some wording is imperfect). Flagged items (2015 recall lists, items without a key, missing figures, broken or disputed items) are not scored; with Focus mode on they are hidden outside the Review Queue.</p>
       <p>Explanations are <b>added content</b> written for study, clearly labelled and kept separate from the source. Currently explained: ${Object.entries(DB.explained).map(([k, v]) => `${esc(DB.subjects.find(s => DB.slugOf[s] === k))} (${v})`).join(', ') || 'none'}.</p>
       <p class="muted">Lab values are a study reference modelled on the standard USMLE lab sheet.</p></div>`);
   const stl = () => { const el = $('#stline'); if (el) el.textContent = { off: 'offline mode', loading: 'connecting…', signedout: 'not signed in', syncing: 'syncing…', synced: 'synced', error: 'error: ' + Sync.error, unavailable: 'cloud unavailable right now (' + Sync.error + ')' }[Sync.status] || Sync.status; };
@@ -432,6 +440,7 @@ function Settings() {
   if ($('#eUp')) $('#eUp').onclick = () => Sync.signUpEmail($('#em').value, $('#pw').value).catch(err);
   if ($('#signOut')) $('#signOut').onclick = () => Sync.signOut().then(route);
   $('#dark').onchange = e => Store.setSettings({ dark: e.target.checked });
+  $('#focus').onchange = e => { Store.setSettings({ focus: e.target.checked }); toast(e.target.checked ? 'Focus mode on' : 'Focus mode off'); };
   $('#fsm').onclick = () => { Store.setSettings({ fs: Math.max(12, st.fs - 1) }); $('#fsv').textContent = Store.s.settings.fs; };
   $('#fsp').onclick = () => { Store.setSettings({ fs: Math.min(24, st.fs + 1) }); $('#fsv').textContent = Store.s.settings.fs; };
   $('#exp').onclick = () => { const b = new Blob([JSON.stringify(Store.s)], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'tusqbank-backup-' + new Date().toISOString().slice(0, 10) + '.json'; a.click(); };
@@ -681,16 +690,18 @@ function Review() {
   const list = all.filter(pass);
   const cnt = {}; all.forEach(q => revOf(q.id).f.forEach(x => cnt[x] = (cnt[x] || 0) + 1));
   const decided = all.filter(q => decOf(q.id)).length;
+  const nArch = all.filter(archived).length, nPend = all.filter(q => !archived(q) && !scorable(q) && !decOf(q.id)).length;
   render('review', `<h1>Review Queue</h1><p class="sub">Flagged items are kept out of scored tests until a decision is made. Source questions and keys are never edited.</p>
     <div class="grid g4">${['SK', 'GB', 'NK', 'FIGP', 'FIG', 'R', 'FR'].filter(k => cnt[k]).map(k => `<div class="card stat click" data-cat="${k}"><div class="v">${cnt[k]}</div><div class="l">${esc(FLAGNAME[k])}</div></div>`).join('')}
       <div class="card stat"><div class="v">${decided}</div><div class="l">Decided by you</div></div></div>
+    <p class="muted" style="margin-top:10px"><b>${nArch}</b> archived (source limits — recall lists or no key; cannot be scored) · <b>${nPend}</b> pending a check or your decision — these can return to the bank.</p>
     <div class="card" style="margin-top:14px"><div class="row" style="gap:10px;flex-wrap:wrap">
       <select id="rvC"><option value="">All categories</option>${Object.keys(FLAGNAME).filter(k => cnt[k]).map(k => `<option value="${k}" ${f.cat === k ? 'selected' : ''}>${esc(FLAGNAME[k])}</option>`).join('')}</select>
       <select id="rvS"><option value="">All subjects</option>${DB.subjects.map(s => `<option ${f.subj === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
       <select id="rvT"><option value="open" ${f.st === 'open' ? 'selected' : ''}>Open</option><option value="decided" ${f.st === 'decided' ? 'selected' : ''}>Decided</option><option value="all" ${f.st === 'all' ? 'selected' : ''}>All</option></select>
       <span class="spacer"></span><button class="btn sm" id="rvExp">Export decisions</button></div></div>
     <p class="muted" style="margin-top:12px">${list.length} item(s)${list.length > 300 ? ' — showing first 300' : ''}</p>
-    ${list.slice(0, 300).map(q => { const r = revOf(q.id), d = decOf(q.id); return `<div class="qcard" data-id="${q.id}"><div class="l">${esc(q.L)} · ${esc(q.S)} · ${esc(q.T)} ${r.f.map(x => `<span class="pill warn">${esc(FLAGNAME[x])}</span>`).join(' ')} ${d ? `<span class="pill ok">${d.d === 'excl' ? 'kept unscored' : d.d === 'src' ? 'source key approved' : 'answer ' + esc(d.a) + ' approved'}</span>` : ''}</div><div class="s">${esc(clean(q.st.join(' ')).slice(0, 220))}</div></div>`; }).join('')}`);
+    ${list.slice(0, 300).map(q => { const r = revOf(q.id), d = decOf(q.id); return `<div class="qcard" data-id="${q.id}"><div class="l">${esc(q.L)} · ${esc(q.S)} · ${esc(q.T)} ${r.f.map(x => `<span class="pill warn">${esc(FLAGNAME[x])}</span>`).join(' ')} ${archived(q) ? '<span class="pill">archived</span>' : ''} ${d ? `<span class="pill ok">${d.d === 'excl' ? 'kept unscored' : d.d === 'src' ? 'source key approved' : 'answer ' + esc(d.a) + ' approved'}</span>` : ''}</div><div class="s">${esc(clean(q.st.join(' ')).slice(0, 220))}</div></div>`; }).join('')}`);
   const ids = list.slice(0, 300).map(q => q.id);
   $$('.qcard').forEach(c => c.onclick = () => browse(ids, ids.indexOf(c.dataset.id), 'Review queue'));
   $$('[data-cat]').forEach(c => c.onclick = () => { f.cat = c.dataset.cat; f.st = 'all'; Review(); });
